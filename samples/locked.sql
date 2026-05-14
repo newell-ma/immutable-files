@@ -9,3 +9,4 @@ CREATE TABLE audit_log (
     action      VARCHAR(64)  NOT NULL,
     occurred_at TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+-- demonstrating bypass-by-admin via PR
