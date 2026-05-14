@@ -15,7 +15,7 @@ Each layer catches what the layer above it failed to. A developer who skips `--n
 
 ## The marker
 
-Put the literal text `@immutable` inside a comment in the file. The comment syntax is **whatever is native to that file type**, so the file remains valid:
+Put the marker `@immutable` at the **start of a comment line, within the first 5 lines** of the file. The comment syntax is **whatever is native to that file type**, so the file remains valid:
 
 | File type | Comment | Example marker line |
 |-----------|---------|----------------------|
@@ -25,7 +25,11 @@ Put the literal text `@immutable` inside a comment in the file. The comment synt
 | HTML, XML, Markdown | `<!-- -->` | `<!-- @immutable -->` |
 | CSS       | `/* */`        | `/* @immutable */` |
 
-The hooks do not parse comment syntax; they just look for the literal string `@immutable` in the file's stored blob. Putting it in a comment is what keeps your file syntactically valid.
+Specifically the hook matches the regex `^\s*(--|//|#|<!--|/\*)\s+@immutable\b` against each of the first 5 lines of the blob. That means:
+
+- A shebang or copyright banner can precede the marker on lines 1–4 — the marker still counts as long as it's within the top 5 lines.
+- Documentation that mentions `@immutable` in **prose** (like this README) doesn't trigger the lock — the marker has to follow a native comment delimiter at the very start of a line.
+- The marker can be customised with the `IMMUTABLE_MARKER` env var. Scan depth: `IMMUTABLE_SCAN_LINES` (default 5).
 
 > **First-commit rule:** a file may be *added* with the marker. Once committed, future Modify / Delete / Rename operations are blocked.
 
@@ -64,14 +68,34 @@ git commit -m "tamper"
 
 ## Legitimate updates to an immutable file
 
-Two commits are required, and reviewers should treat the first one as the audit gate:
+Once the marker is in `HEAD`, every layer will refuse modifications. To make a legitimate change you need an authorised bypass — there are two patterns:
 
-1. Remove the `@immutable` marker. Commit with a message that explains *why* the file is no longer immutable. CI will allow this because the post-change blob no longer matches future immutability checks — but the *pre-change* blob did, so the hook will fire. **This commit is the one that must be authorised.**
+### Pattern A — bypass actor (recommended for live use)
 
-   In practice this means: either land it via a reviewed PR while CI is your enforcement (recommended), or use `--no-verify` locally with explicit justification recorded in the commit body, then push and let CI + reviewers be the gate.
-2. Make the actual change in a second commit.
+The ruleset on `main` lists **bypass actors** in `pull_request` mode. Currently:
 
-Re-add the marker afterwards if the file should become immutable again.
+| Role  | Bypass mode    |
+|-------|----------------|
+| Admin | `pull_request` |
+| Maintain | `pull_request` |
+
+Flow:
+
+1. A contributor (any role) opens a PR that modifies a `@immutable` file. The required check **fails**, normal contributors cannot merge.
+2. An Admin or Maintain collaborator reviews the PR. If the change is legitimate, they use GitHub's "Merge without waiting for requirements (bypass)" button on the PR. The bypass is **recorded against the PR timeline** as an attributable, auditable event.
+
+`pull_request` mode means bypassers **cannot** push directly to `main` to skip the check — the override only works at PR merge time, so every override leaves a reviewable artefact.
+
+To grant a specific person bypass rights: invite them as a collaborator with the `Maintain` role (Repository Settings → Collaborators).
+
+### Pattern B — remove-then-edit (when nobody has bypass)
+
+Two commits, both audited:
+
+1. Remove the `@immutable` marker. CI will block this on its own — so it must be merged via Pattern A (a bypasser approves it). **This commit is the audit gate.**
+2. Make the actual change in a second commit. Re-add the marker afterwards if the file should become immutable again.
+
+In practice, Pattern A subsumes B — if you have a bypasser they can just approve the substantive change in one PR.
 
 ## GitHub setup (when you push this to GitHub)
 
@@ -85,11 +109,14 @@ Re-add the marker afterwards if the file should become immutable again.
 
 ## Customising the marker
 
-Set `IMMUTABLE_MARKER` in the environment (hooks honour it; you'd also need to mirror it into the workflow `env:` block):
+Set `IMMUTABLE_MARKER` in the environment (hooks honour it). You can also adjust the scan depth with `IMMUTABLE_SCAN_LINES` (default 5):
 
 ```bash
 IMMUTABLE_MARKER='@locked' git commit -m "..."
+IMMUTABLE_SCAN_LINES=10 git commit -m "..."
 ```
+
+For CI to honour the same values, mirror them into the workflow's `env:` block (`MARKER` and `SCAN_LINES`).
 
 ## Layout
 
