@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Layer 1 of defence in depth: block local `git commit` if any staged change
+# touches a file whose HEAD version contains the immutability marker.
+#
+# Bypass note: `git commit --no-verify` skips this. That is intentional — we
+# rely on pre-push (layer 2) and CI (layer 3) to catch bypasses.
+
+set -euo pipefail
+
+HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=_lib.sh
+source "$HOOK_DIR/_lib.sh"
+
+# Initial commit has no HEAD — nothing to compare against.
+if ! git rev-parse --verify --quiet HEAD >/dev/null; then
+    exit 0
+fi
+
+violations=()
+
+# --name-status output:
+#   M\tpath               (modified)
+#   D\tpath               (deleted)
+#   A\tpath               (added)
+#   R100\told\tnew        (rename, similarity %)
+#   C100\told\tnew        (copy)
+while IFS=$'\t' read -r status path1 path2; do
+    case "$status" in
+        M*|D*)
+            if blob_has_marker "HEAD:$path1"; then
+                violations+=("$status  $path1")
+            fi
+            ;;
+        R*|C*)
+            # path1 = old name (the one in HEAD), path2 = new name
+            if blob_has_marker "HEAD:$path1"; then
+                violations+=("$status  $path1 -> $path2")
+            fi
+            ;;
+        A*)
+            : # new file — allowed even with marker
+            ;;
+    esac
+done < <(git diff --cached --name-status)
+
+if [ ${#violations[@]} -gt 0 ]; then
+    print_violation_header
+    for v in "${violations[@]}"; do
+        red "  $v"
+    done
+    echo "" >&2
+    exit 1
+fi
+
+exit 0

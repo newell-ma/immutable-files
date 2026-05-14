@@ -1,0 +1,83 @@
+name: Immutable file check
+
+# Layer 3 of defence in depth: server-side enforcement that cannot be bypassed
+# with --no-verify. Combine with a branch protection rule on `main` that makes
+# this check Required before merge.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  check:
+    name: Reject changes to @immutable files
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out PR head with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine base and head SHAs
+        id: range
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "base=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+            echo "head=${{ github.event.pull_request.head.sha }}" >> "$GITHUB_OUTPUT"
+          else
+            # push event: before may be all-zeros for a new branch
+            BEFORE="${{ github.event.before }}"
+            if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
+              BEFORE="$(git rev-parse "${{ github.sha }}^" 2>/dev/null || echo "")"
+            fi
+            echo "base=$BEFORE" >> "$GITHUB_OUTPUT"
+            echo "head=${{ github.sha }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify no immutable file was modified
+        shell: bash
+        env:
+          BASE: ${{ steps.range.outputs.base }}
+          HEAD: ${{ steps.range.outputs.head }}
+          MARKER: '@immutable'
+        run: |
+          set -euo pipefail
+          if [ -z "$BASE" ]; then
+            echo "No base ref to compare against — skipping."
+            exit 0
+          fi
+
+          violations=()
+          while IFS=$'\t' read -r status path1 path2; do
+            case "$status" in
+              M*|D*)
+                if git show "$BASE:$path1" 2>/dev/null | grep -Fq "$MARKER"; then
+                  violations+=("$status  $path1")
+                fi
+                ;;
+              R*|C*)
+                if git show "$BASE:$path1" 2>/dev/null | grep -Fq "$MARKER"; then
+                  violations+=("$status  $path1 -> $path2")
+                fi
+                ;;
+            esac
+          done < <(git diff --name-status "$BASE" "$HEAD")
+
+          if [ ${#violations[@]} -gt 0 ]; then
+            {
+              echo "## Immutable file violation"
+              echo ""
+              echo "The following files carry the \`$MARKER\` marker in the base ref and must not be modified, renamed, or deleted:"
+              echo ""
+              echo '```'
+              printf '%s\n' "${violations[@]}"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "Blocked changes to immutable files:" >&2
+            printf '  %s\n' "${violations[@]}" >&2
+            exit 1
+          fi
+          echo "No immutable-file violations found."

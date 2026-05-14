@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Layer 2 of defence in depth: block `git push` if any commit in the push
+# range modifies a file that already carried the marker on the remote.
+#
+# This catches a developer who bypassed pre-commit with `--no-verify`.
+#
+# Bypass note: `git push --no-verify` skips this too. Layer 3 (CI + branch
+# protection) is the un-bypassable layer.
+
+set -euo pipefail
+
+HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=_lib.sh
+source "$HOOK_DIR/_lib.sh"
+
+ZERO="0000000000000000000000000000000000000000"
+violations=()
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+    # Deletion of remote ref — nothing to validate.
+    if [ "$local_sha" = "$ZERO" ]; then
+        continue
+    fi
+
+    if [ "$remote_sha" = "$ZERO" ]; then
+        # New branch on the remote. Diff against the default upstream tip if we
+        # have one, otherwise skip — there's no agreed "previous immutable
+        # state" to compare against.
+        base="$(git merge-base "$local_sha" HEAD@{upstream} 2>/dev/null || true)"
+        if [ -z "$base" ]; then
+            continue
+        fi
+    else
+        base="$remote_sha"
+    fi
+
+    while IFS=$'\t' read -r status path1 path2; do
+        case "$status" in
+            M*|D*)
+                if blob_has_marker "$base:$path1"; then
+                    violations+=("$local_ref  $status  $path1")
+                fi
+                ;;
+            R*|C*)
+                if blob_has_marker "$base:$path1"; then
+                    violations+=("$local_ref  $status  $path1 -> $path2")
+                fi
+                ;;
+        esac
+    done < <(git diff --name-status "$base" "$local_sha")
+done
+
+if [ ${#violations[@]} -gt 0 ]; then
+    red   "Push blocked: immutable file(s) changed since the remote."
+    yellow "These files carry the marker \"$MARKER\" on the remote and must not be modified, renamed, or deleted."
+    echo  "" >&2
+    for v in "${violations[@]}"; do
+        red "  $v"
+    done
+    echo "" >&2
+    exit 1
+fi
+
+exit 0

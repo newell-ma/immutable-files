@@ -1,0 +1,4 @@
+# Hook scripts must keep LF endings or git-for-windows bash will fail to parse them.
+.githooks/* text eol=lf
+scripts/*.sh text eol=lf
+*.sh text eol=lf
