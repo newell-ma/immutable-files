@@ -15,10 +15,15 @@ jobs:
     name: Reject changes to @immutable files
     runs-on: ubuntu-latest
     steps:
-      - name: Check out PR head with full history
+      - name: Check out PR head with full commit graph (blobs fetched lazily)
         uses: actions/checkout@v4
         with:
+          # Need full history so the BASE commit is reachable for `git diff` /
+          # `git show BASE:path`. `filter: blob:none` avoids downloading every
+          # historical blob up-front — the check only reads the BASE-side
+          # version of changed files, which git lazy-fetches on demand.
           fetch-depth: 0
+          filter: blob:none
 
       - name: Determine base and head SHAs
         id: range
