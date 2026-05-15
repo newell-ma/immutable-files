@@ -6,5 +6,5 @@ namespace ImmutableFiles.Samples;
 
 public static class ProtocolVersion
 {
-    public const string Value = "1.0.0";
+    public const string Value = "1.0.1";
 }
