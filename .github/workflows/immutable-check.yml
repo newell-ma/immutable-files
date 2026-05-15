@@ -15,10 +15,15 @@ jobs:
     name: Reject changes to @immutable files
     runs-on: ubuntu-latest
     steps:
-      - name: Check out PR head with full history
+      - name: Check out PR head with full commit graph (blobs fetched lazily)
         uses: actions/checkout@v4
         with:
+          # Need full history so the BASE commit is reachable for `git diff` /
+          # `git show BASE:path`. `filter: blob:none` avoids downloading every
+          # historical blob up-front — the check only reads the BASE-side
+          # version of changed files, which git lazy-fetches on demand.
           fetch-depth: 0
+          filter: blob:none
 
       - name: Determine base and head SHAs
         id: range
@@ -43,6 +48,7 @@ jobs:
           BASE: ${{ steps.range.outputs.base }}
           HEAD: ${{ steps.range.outputs.head }}
           MARKER: '@immutable'
+          SCAN_LINES: '5'
         run: |
           set -euo pipefail
           if [ -z "$BASE" ]; then
@@ -50,16 +56,24 @@ jobs:
             exit 0
           fi
 
+          # Marker must appear at the start of a native-comment line within the
+          # first $SCAN_LINES of the file. Keep this regex in sync with
+          # .githooks/_lib.sh::blob_has_marker.
+          PATTERN="^[[:space:]]*(--|//|#|<!--|/\\*)[[:space:]]+${MARKER}([[:space:]]|\$|[[:punct:]])"
+          has_marker() {
+            git show "$1" 2>/dev/null | head -n "$SCAN_LINES" | grep -Eq "$PATTERN"
+          }
+
           violations=()
           while IFS=$'\t' read -r status path1 path2; do
             case "$status" in
               M*|D*)
-                if git show "$BASE:$path1" 2>/dev/null | grep -Fq "$MARKER"; then
+                if has_marker "$BASE:$path1"; then
                   violations+=("$status  $path1")
                 fi
                 ;;
               R*|C*)
-                if git show "$BASE:$path1" 2>/dev/null | grep -Fq "$MARKER"; then
+                if has_marker "$BASE:$path1"; then
                   violations+=("$status  $path1 -> $path2")
                 fi
                 ;;
